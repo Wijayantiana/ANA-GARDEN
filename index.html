@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Anatomical Coordinate Generator</title>
+<style>
+:root{--bg:#eef3f4;--card:#fff;--ink:#102a33;--line:#b7c9ce;--acc:#006d77;--err:#b00020;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#0d1b21;--card:#142830;--ink:#eaf4f5;--line:#35525c;--acc:#5ed0cc;--err:#ff8a9a;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:1100px;margin:auto;padding:12px}
+h1{font-size:1.4rem;margin:8px 0}h2{font-size:1.05rem;margin:0 0 8px;border-bottom:2px solid var(--acc)}
+section{background:var(--card);border:1px solid var(--line);padding:12px;margin-bottom:12px}
+label{display:inline-block;margin:4px 10px 4px 0}
+input,button{font:inherit;min-height:44px;padding:6px 10px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+input[type=number]{width:110px}input[type=checkbox]{min-height:0;width:20px;height:20px;vertical-align:middle}
+button{border-color:var(--acc);cursor:pointer}button:disabled{opacity:.4}
+#view{overflow:auto;max-height:70vh;border:1px solid var(--line);touch-action:pan-x pan-y}
+canvas{display:block;cursor:crosshair}
+.scroll{overflow-x:auto}table{border-collapse:collapse;white-space:nowrap}
+td,th{border:1px solid var(--line);padding:4px 8px;text-align:right}
+td input{min-height:36px}
+#msg{color:var(--err);min-height:1.5em;position:sticky;top:0;background:var(--bg);z-index:2}
+</style>
+</head>
+<body>
+<main>
+<h1>Anatomical Coordinate Generator</h1>
+<p>Alat bantu ukur dan gambar, bukan alat diagnosis. Titik yang dipilih manual tidak diverifikasi sebagai struktur anatomi; konfirmasi dengan referensi medis tepercaya.</p>
+<p id="msg" role="alert">Memuat Python…</p>
+
+<section><h2>1. Unggah gambar</h2>
+<input type="file" id="file" accept="image/png,image/jpeg,image/webp">
+<button id="reset">Reset</button>
+<p id="dim">Belum ada gambar.</p>
+</section>
+
+<section><h2>2. Pengaturan kanvas</h2>
+<label>Lebar <input type="number" id="tw" value="4000"></label>
+<label>Tinggi <input type="number" id="th" value="3000"></label>
+<label>Jarak grid <input type="number" id="gs" value="100"></label>
+<label>Ukuran titik <input type="number" id="ms" value="24"></label><br>
+<label><input type="checkbox" id="keep" checked> Pertahankan rasio</label>
+<label><input type="checkbox" id="grid" checked> Grid</label>
+<label><input type="checkbox" id="coord"> Label koordinat</label>
+<label><input type="checkbox" id="marks" checked> Titik landmark</label>
+<p id="fit"></p>
+</section>
+
+<section><h2>3. Pilih landmark</h2>
+<label>Nama <input id="name" placeholder="mis. Puncak trochanter mayor"></label>
+<p>Isi nama, lalu ketuk gambar.</p>
+</section>
+
+<section><h2>4. Bidang kerja</h2>
+<label>Zoom <input type="range" id="zoom" min="1" max="5" step="0.25" value="1"></label>
+<div id="view"><canvas id="cv" width="0" height="0"></canvas></div>
+</section>
+
+<section><h2>5. Tabel koordinat</h2>
+<div class="scroll"><table>
+<thead><tr><th>ID</th><th>Nama</th><th>Ref X</th><th>Ref Y</th><th>Norm X</th><th>Norm Y</th><th>Target X</th><th>Target Y</th><th>Tampil</th><th>Aksi</th></tr></thead>
+<tbody id="rows"></tbody></table></div>
+</section>
+
+<section><h2>6. Ekspor</h2>
+<label>Nama proyek <input id="project" value="proyek-anatomi"></label>
+<button id="png">Ekspor PNG</button> <button id="csv">Ekspor CSV</button> <button id="json">Ekspor JSON</button>
+</section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.28.3/full/pyodide.js"></script>
+<script type="text/python" id="py">
+import json, math, csv, io
+
+def compute(payload):
+    d = json.loads(payload)
+    w, h, tw, th = d["w"], d["h"], d["tw"], d["th"]
+    if min(w, h) <= 0:
+        raise ValueError("Dimensi gambar tidak boleh nol.")
+    if min(tw, th) <= 0:
+        raise ValueError("Dimensi kanvas harus positif.")
+    if d["keep"]:
+        sx = sy = min(tw / w, th / h)
+    else:
+        sx, sy = tw / w, th / h
+    ox, oy = (tw - w * sx) / 2, (th - h * sy) / 2
+    rows = []
+    for p in d["points"]:
+        x, y = p["x"], p["y"]
+        if not (math.isfinite(x) and math.isfinite(y) and 0 <= x <= w and 0 <= y <= h):
+            raise ValueError("Koordinat di luar gambar.")
+        nx, ny = x / w, y / h
+        rows.append({"id": p["id"], "name": p["name"], "x": x, "y": y,
+                     "nx": nx, "ny": ny,
+                     "tx": ox + nx * w * sx, "ty": oy + ny * h * sy})
+    return json.dumps({"sx": sx, "sy": sy, "ox": ox, "oy": oy, "rows": rows})
+
+def to_csv(result):
+    out = io.StringIO()
+    keys = ["id", "name", "x", "y", "nx", "ny", "tx", "ty"]
+    writer = csv.DictWriter(out, fieldnames=keys)
+    writer.writeheader()
+    writer.writerows(json.loads(result)["rows"])
+    return out.getvalue()
+
+def self_test():
+    def run(w, h, x, y, keep):
+        r = json.loads(compute(json.dumps({"w": w, "h": h, "tw": 4000, "th": 3000,
+            "keep": keep, "points": [{"id": 1, "name": "t", "x": x, "y": y}]})))["rows"][0]
+        return (r["nx"], r["ny"], r["tx"], r["ty"])
+    assert run(2000, 1500, 500, 375, True) == (0.25, 0.25, 1000, 750)
+    assert run(1000, 1000, 250, 250, True) == (0.25, 0.25, 1250, 750)
+    assert run(1000, 1000, 250, 250, False) == (0.25, 0.25, 1000, 750)
+
+self_test()
+</script>
+<script>
+const $ = id => document.getElementById(id);
+const cv = $("cv");
+let py, img = null, points = [], nextId = 1, moving = null, result = null;
+const say = t => $("msg").textContent = t;
+const num = id => Number($(id).value);
+
+(async () => {
+  try {
+    py = await loadPyodide();
+    py.runPython($("py").textContent);
+    say("");
+    update();
+  } catch (e) {
+    say("Python gagal dimuat atau tes hitung gagal. Cek internet lalu muat ulang.");
+    console.error(e);
+  }
+})();
+
+function settings() {
+  const tw = num("tw"), th = num("th"), gs = num("gs"), ms = num("ms");
+  if (![tw, th].every(v => Number.isInteger(v) && v > 0 && v <= 8000))
+    throw "Lebar dan tinggi kanvas harus bilangan bulat 1–8000.";
+  if (!(gs >= 10)) throw "Jarak grid minimal 10 px.";
+  if (!(ms > 0 && ms <= 200)) throw "Ukuran titik harus 1–200.";
+  return { tw, th, gs, ms };
+}
+
+function update() {
+  result = null;
+  table();
+  cv.width = cv.height = 0;
+  $("fit").textContent = "";
+  if (!img || !py) return;
+  try {
+    const s = settings();
+    const fn = py.globals.get("compute");
+    const out = fn(JSON.stringify({ w: img.naturalWidth, h: img.naturalHeight,
+      tw: s.tw, th: s.th, keep: $("keep").checked, points }));
+    fn.destroy();
+    result = { raw: out, ...JSON.parse(out), ...s };
+    const r = result;
+    $("fit").textContent = !$("keep").checked
+      ? (Math.abs(r.sx - r.sy) > 1e-9 ? "Peringatan: proporsi anatomi akan terdistorsi." : "")
+      : `Area kosong: ${(2 * r.ox).toFixed(0)} px horizontal, ${(2 * r.oy).toFixed(0)} px vertikal.`;
+    say("");
+    table();
+    preview();
+  } catch (e) {
+    say(typeof e === "string" ? e : String(e.message).trim().split("\n").pop());
+  }
+}
+
+function lines(ctx, W, H, offset, step, vertical, scale, label) {
+  const size = vertical ? W : H;
+  for (let k = 0; k * step * scale + offset <= size; k++) {
+    const p = k * step * scale + offset;
+    if (p < 0) continue;
+    ctx.beginPath();
+    ctx.moveTo(vertical ? p : 0, vertical ? 0 : p);
+    ctx.lineTo(vertical ? p : W, vertical ? H : p);
+    ctx.stroke();
+    if (label) ctx.fillText(Math.round(k * step), vertical ? p + 3 : 3, vertical ? label : p - 3);
+  }
+}
+
+// g memetakan koordinat kanvas target ke kanvas yang sedang digambar
+function overlay(ctx, W, H, g) {
+  const r = result, font = Math.max(12, r.ms * g.k);
+  ctx.font = `${font}px system-ui`;
+  if ($("grid").checked) {
+    ctx.strokeStyle = "rgba(0,140,160,.55)";
+    ctx.fillStyle = "#005f73";
+    ctx.lineWidth = Math.max(1, 2 * g.k);
+    const label = $("coord").checked ? font : 0;
+    lines(ctx, W, H, g.x, r.gs, true, g.k, label);
+    lines(ctx, W, H, g.y, r.gs, false, g.kY, label);
+  }
+  if (!$("marks").checked) return;
+  for (const p of r.rows) {
+    if (points.find(q => q.id === p.id).hidden) continue;
+    const x = g.x + p.tx * g.k, y = g.y + p.ty * g.kY, rad = Math.max(5, r.ms * g.k / 2);
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, 7);
+    ctx.moveTo(x - rad * 1.6, y); ctx.lineTo(x + rad * 1.6, y);
+    ctx.moveTo(x, y - rad * 1.6); ctx.lineTo(x, y + rad * 1.6);
+    ctx.strokeStyle = "#d00040";
+    ctx.lineWidth = Math.max(1.5, 3 * g.k);
+    ctx.stroke();
+    const text = `${p.id}. ${p.name}`;
+    ctx.lineWidth = font / 4;
+    ctx.strokeStyle = "#fff";
+    ctx.strokeText(text, x + rad, y - rad);
+    ctx.fillStyle = "#900028";
+    ctx.fillText(text, x + rad, y - rad);
+  }
+}
+
+function preview() {
+  const W = img.naturalWidth, H = img.naturalHeight;
+  const q = Math.min(1, 2000 / Math.max(W, H)), r = result;
+  cv.width = W * q;
+  cv.height = H * q;
+  cv.style.width = $("view").clientWidth * num("zoom") + "px";
+  const ctx = cv.getContext("2d");
+  ctx.drawImage(img, 0, 0, cv.width, cv.height);
+  const k = q / r.sx, kY = q / r.sy;
+  overlay(ctx, cv.width, cv.height, { x: -r.ox * k, y: -r.oy * kY, k, kY });
+}
+
+function table() {
+  $("rows").replaceChildren(...points.map(p => {
+    const c = result && result.rows.find(q => q.id === p.id);
+    const tr = document.createElement("tr");
+    const cell = (...items) => { const td = document.createElement("td"); td.append(...items); tr.append(td); };
+    const input = (key, type) => {
+      const el = document.createElement("input");
+      el.type = type;
+      el.value = p[key];
+      el.onchange = () => {
+        const v = type === "number" ? (el.value === "" ? NaN : Number(el.value)) : el.value.trim();
+        const max = img && (key === "x" ? img.naturalWidth : img.naturalHeight);
+        if (type === "text" ? !v : !(v >= 0 && v <= max)) {
+          say(type === "text" ? "Nama landmark wajib diisi." : "Koordinat di luar gambar.");
+          el.value = p[key];
+          return;
+        }
+        p[key] = v;
+        update();
+      };
+      return el;
+    };
+    const button = (text, fn) => {
+      const b = document.createElement("button");
+      b.textContent = text;
+      b.onclick = fn;
+      return b;
+    };
+    cell(p.id);
+    cell(input("name", "text"));
+    cell(input("x", "number"));
+    cell(input("y", "number"));
+    for (const [key, d] of [["nx", 4], ["ny", 4], ["tx", 2], ["ty", 2]]) cell(c ? c[key].toFixed(d) : "–");
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.checked = !p.hidden;
+    box.onchange = () => { p.hidden = !box.checked; update(); };
+    cell(box);
+    cell(button(moving === p.id ? "Ketuk posisi baru" : "Pindah", () => { moving = moving === p.id ? null : p.id; table(); }),
+      button("Hapus", () => { points = points.filter(q => q !== p); moving = null; update(); }));
+    return tr;
+  }));
+}
+
+cv.onclick = e => {
+  if (!result) return;
+  const b = cv.getBoundingClientRect();
+  const fit = (v, max) => Math.round(Math.min(max, Math.max(0, v)) * 100) / 100;
+  const x = fit((e.clientX - b.left) / b.width * img.naturalWidth, img.naturalWidth);
+  const y = fit((e.clientY - b.top) / b.height * img.naturalHeight, img.naturalHeight);
+  if (moving !== null) {
+    Object.assign(points.find(p => p.id === moving), { x, y });
+    moving = null;
+  } else {
+    const name = $("name").value.trim();
+    if (!name) return say("Isi nama landmark dulu.");
+    points.push({ id: nextId++, name, x, y, hidden: false });
+    $("name").value = "";
+  }
+  update();
+};
+
+function clearAll() {
+  img = null; points = []; nextId = 1; moving = null;
+  $("file").value = "";
+  $("dim").textContent = "Belum ada gambar.";
+  update();
+}
+$("reset").onclick = () => { if (!points.length || confirm("Hapus gambar dan semua landmark?")) clearAll(); };
+
+$("file").onchange = () => {
+  const f = $("file").files[0];
+  if (!f) return;
+  if (!/^image\/(png|jpeg|webp)$/.test(f.type)) return say("Format harus PNG, JPG, atau WebP.");
+  const next = new Image(), url = URL.createObjectURL(f);
+  next.onerror = () => say("File gambar rusak atau tidak bisa dibaca.");
+  next.onload = () => {
+    URL.revokeObjectURL(url);
+    if (points.length && !confirm("Ganti gambar? Semua landmark akan dihapus.")) return;
+    clearAll();
+    img = next;
+    $("dim").textContent = `Ukuran asli: ${img.naturalWidth} × ${img.naturalHeight} px`;
+    update();
+  };
+  next.src = url;
+};
+
+for (const id of ["tw", "th", "gs", "ms", "keep", "grid", "coord", "marks"]) $(id).onchange = update;
+$("zoom").oninput = () => { if (result) cv.style.width = $("view").clientWidth * num("zoom") + "px"; };
+
+function download(blob, ext) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = ($("project").value.trim() || "proyek") + "." + ext;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+const ready = () => result || (say("Unggah gambar dan perbaiki pengaturan dulu."), false);
+
+$("png").onclick = () => {
+  if (!ready()) return;
+  const r = result, out = document.createElement("canvas");
+  out.width = r.tw;
+  out.height = r.th;
+  const ctx = out.getContext("2d");
+  ctx.fillStyle = "#fff";
+  ctx.fillRect(0, 0, r.tw, r.th);
+  ctx.drawImage(img, r.ox, r.oy, img.naturalWidth * r.sx, img.naturalHeight * r.sy);
+  overlay(ctx, r.tw, r.th, { x: 0, y: 0, k: 1, kY: 1 });
+  ctx.font = "32px system-ui";
+  ctx.fillStyle = "#000";
+  ctx.fillText(`Kanvas ${r.tw} × ${r.th} px`, 20, r.th - 20);
+  out.toBlob(b => b ? download(b, "png") : say("Kanvas terlalu besar untuk perangkat ini."), "image/png");
+};
+
+$("csv").onclick = () => {
+  if (!ready()) return;
+  const fn = py.globals.get("to_csv");
+  download(new Blob([fn(result.raw)], { type: "text/csv" }), "csv");
+  fn.destroy();
+};
+
+$("json").onclick = () => {
+  if (!ready()) return;
+  const data = {
+    project: $("project").value.trim(),
+    image: { width: img.naturalWidth, height: img.naturalHeight },
+    canvas: { width: result.tw, height: result.th, preserveAspectRatio: $("keep").checked },
+    gridSpacing: result.gs,
+    landmarks: result.rows
+  };
+  download(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }), "json");
+};
+</script>
+</body>
+</html>
